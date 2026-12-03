@@ -1,4 +1,6 @@
 """Render-level contrast, cached item brushes and document/theme separation."""
+import gc
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,11 +8,38 @@ import fitz
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QPalette
-from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QLabel
+from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QLabel, QWidget
 
 from ui.theme import COLORS, theme_manager
 from ui.theme_roles import set_item_colors, set_role
 from ui.theme_check import verify_theme_controls, contrast
+
+
+def test_theme_keeps_widgets_alive_during_reentrant_garbage_collection(qapp, monkeypatch):
+    manager = theme_manager()
+    original = qapp.setStyleSheet
+    observed = []
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        widget = QWidget()
+        widget.cycle = widget
+        reference = weakref.ref(widget)
+        del widget
+
+        def repolish(source):
+            gc.collect()
+            observed.append(reference() is not None)
+            original(source)
+
+        monkeypatch.setattr(qapp, "setStyleSheet", repolish)
+        manager.apply()
+        assert observed == [True]
+        gc.collect()
+        assert reference() is None
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def test_sticky_note_buttons_paint_readable_colors_across_live_themes(qapp):
