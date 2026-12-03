@@ -67,6 +67,8 @@ class ThemeManager(QObject):
         self.apply()
 
     def apply(self):
+        # Repolishing enters Python callbacks; GC must not delete widgets mid-traversal.
+        _widgets = self.app.allWidgets()
         self.resolved = ("dark" if self.app.styleHints().colorScheme() == Qt.ColorScheme.Dark
                          else "light") if self.mode == "system" else self.mode
         colors = COLORS[self.resolved]
