@@ -5,8 +5,13 @@ import json
 from pathlib import Path
 
 APP_NAME = "AcroPDF"
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.2.0"
 APP_PUBLISHER = "WhaleChao"
+
+# 無視窗操作模式（MAGI 子程序呼叫）：必須最先分派，全程不載入 PyQt6。
+if "--headless-op" in sys.argv or any(a.startswith("--headless-op=") for a in sys.argv):
+    from core.headless_op import run_headless
+    raise SystemExit(run_headless(sys.argv[1:], APP_VERSION))
 
 if "--verify-window-geometry" in sys.argv:
     import argparse
