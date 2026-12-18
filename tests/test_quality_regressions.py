@@ -826,3 +826,31 @@ def test_windows_roots_skip_unknown_keys_without_expanding_trust(monkeypatch):
     roots, skipped = _windows_validation_roots()
     assert len(roots) == 1 and roots[0].dump() == valid
     assert skipped == 2
+
+
+def test_pending_slider_cannot_zoom_another_tab(window, sample_pdf, qapp):
+    window.open_file(str(sample_pdf))
+    window.new_document()
+    qapp.processEvents()
+    window._doc_tabs.setCurrentIndex(0)
+    first = window._current_view()
+    window._doc_tabs.setCurrentIndex(1)
+    initial = window._current_view().zoom()
+    window._doc_tabs.setCurrentIndex(0)
+    window._on_zoom_slider_changed(235)
+    window._doc_tabs.setCurrentIndex(1)
+    QTest.qWait(130)
+    assert window._current_view() is not first
+    assert window._current_view().zoom() == initial
+
+
+def test_rotating_noncurrent_page_invalidates_thumbnail(window, sample_pdf):
+    window.open_file(str(sample_pdf))
+    panel = window._thumbnail_panel
+    panel.update_page_thumbnail(2)
+    assert not panel.item(2).icon().isNull()
+    window._current_doc().pages.rotate([2], 90)
+    assert panel.item(2).icon().isNull()
+    panel.update_page_thumbnail(2)
+    size = panel.item(2).icon().availableSizes()[0]
+    assert size.width() > size.height()

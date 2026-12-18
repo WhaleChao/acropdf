@@ -128,11 +128,11 @@ class ThumbnailPanel(QListWidget):
 
     def invalidate_cache(self, doc=None):
         if doc is None or id(doc) == self._current_doc:
-            self._rendered_pages.clear()
-            for i in range(self.count()):
+            for i in self._rendered_pages:
                 item = self.item(i)
                 if item:
                     item.setIcon(QIcon())
+            self._rendered_pages.clear()
             self._schedule_visible_thumbnail_render()
 
     def update_page_thumbnail(self, page_num: int):

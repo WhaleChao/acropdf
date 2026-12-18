@@ -89,3 +89,87 @@ def test_single_page_navigation_starts_at_top(view, qapp):
     viewer.go_to_page(1)
     qapp.processEvents()
     assert viewer._page_widgets[0].mapTo(viewer.viewport(), QPoint()).y() == 0
+
+
+def test_rapid_navigation_cancels_obsolete_work(view, monkeypatch, tmp_path, qapp):
+    from PyQt6.QtGui import QImage
+    from rendering.renderer import PageRenderer, RenderWorker
+
+    viewer, doc = view
+    for _ in range(48):
+        doc.fitz_doc.new_page()
+    assert doc.save(str(tmp_path / "long.pdf"))
+    requests = []
+    monkeypatch.setattr(PageRenderer, "start_worker", lambda *args: requests.append(args))
+    viewer.load_document(doc)
+    qapp.processEvents()
+    for page in (10, 20, 30, 40):
+        viewer.go_to_page(page)
+    assert len(viewer._pending_signals) <= 7
+    path, index, zoom, signal = requests[0]
+    assert signal.cancelled
+    opened = []
+    monkeypatch.setattr("rendering.renderer.fitz.open", lambda path: opened.append(path))
+    RenderWorker(path, index, zoom, signals=signal).run()
+    assert not opened
+    signal.done.emit(index, zoom, QImage(10, 10, QImage.Format.Format_RGB32))
+    assert viewer._page_widgets[index]._pixmap is None
+    viewer.unload_document()
+    assert all(args[-1].cancelled for args in requests)
+
+
+def test_single_page_wheel_scrolls_to_edges_before_changing_pages(view, qapp):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QWheelEvent
+
+    viewer, doc = view
+    doc.fitz_doc.new_page()
+    viewer.set_layout_mode(LayoutMode.SINGLE)
+    viewer.set_zoom(1.5)
+    viewer.load_document(doc)
+    qapp.processEvents()
+    bar = viewer.verticalScrollBar()
+
+    def wheel(delta):
+        event = QWheelEvent(QPointF(), QPointF(), QPoint(), QPoint(0, delta),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        viewer.wheelEvent(event)
+
+    wheel(-120)
+    assert viewer.current_page() == 0 and bar.value() > 0
+    bar.setValue(bar.maximum())
+    wheel(-120)
+    assert viewer.current_page() == 1
+    wheel(120)
+    assert viewer.current_page() == 0 and bar.value() == bar.maximum()
+
+
+@pytest.mark.parametrize("operation", ["fit_page", "fit_width"])
+def test_mixed_double_spread_fits_actual_pair(view, qapp, operation):
+    viewer, doc = view
+    doc.fitz_doc.new_page(width=300, height=450)
+    doc.fitz_doc.new_page(width=800, height=680)
+    viewer.set_layout_mode(LayoutMode.DOUBLE)
+    viewer.load_document(doc)
+    qapp.processEvents()
+    viewer.go_to_page(1)
+    getattr(viewer, operation)()
+    qapp.processEvents()
+    left, right = viewer._page_widgets[1:3]
+    width = left.width() + right.width() + 12
+    assert viewer.viewport().width() - 34 <= width <= viewer.viewport().width() - 32
+    assert viewer.horizontalScrollBar().maximum() == 0
+    assert viewer.current_page() == 1
+
+
+def test_refresh_and_edit_preserve_reading_position(view, qapp):
+    viewer, doc = view
+    viewer.set_zoom(2)
+    viewer.load_document(doc)
+    qapp.processEvents()
+    viewer.verticalScrollBar().setValue(530)
+    doc.document_modified.emit()
+    viewer.refresh()
+    qapp.processEvents()
+    assert viewer.verticalScrollBar().value() == 530

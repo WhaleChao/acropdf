@@ -5,6 +5,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, QRunnable, QThreadPool, QMutex
 from PyQt6.QtWidgets import QApplication
 
 class RenderSignals(QObject):
+    cancelled = False
     done = pyqtSignal(int, float, QImage)   # QPixmap must only be created on the GUI thread.
     error = pyqtSignal(int, str)
 
@@ -24,7 +25,11 @@ class RenderWorker(QRunnable):
     def run(self):
         doc = None
         try:
+            if self._signals and self._signals.cancelled:
+                return
             doc = fitz.open(self._path)
+            if self._signals and self._signals.cancelled:
+                return
             if self._page_num >= doc.page_count:
                 if self._signals:
                     self._signals.error.emit(self._page_num, "頁面已不存在")

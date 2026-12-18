@@ -650,6 +650,7 @@ class MainWindow(QMainWindow):
 
         self._page_spin = QSpinBox()
         self._page_spin.setObjectName("pageSpin")
+        self._page_spin.setKeyboardTracking(False)
         self._page_spin.setMinimum(1)
         self._page_spin.setMaximum(1)
         self._page_spin.setFixedWidth(64)
@@ -825,6 +826,7 @@ class MainWindow(QMainWindow):
 
         self._status_bar.addPermanentWidget(zoom_widget)
         self._syncing_zoom_slider = False
+        self._pending_zoom_view = None
         self._pending_zoom_slider_value = 100
         self._zoom_slider_timer = QTimer(self)
         self._zoom_slider_timer.setSingleShot(True)
@@ -1939,14 +1941,16 @@ class MainWindow(QMainWindow):
     def _on_zoom_slider_changed(self, value: int):
         if self._syncing_zoom_slider:
             return
+        self._pending_zoom_view = self._current_view()
         self._pending_zoom_slider_value = value
         self._zoom_label.setText(f"{value}%")
         self._zoom_slider_timer.start(90)
 
     def _apply_pending_zoom_slider(self):
         view = self._current_view()
-        if view:
+        if view and view is self._pending_zoom_view:
             view.set_zoom(self._pending_zoom_slider_value / 100.0)
+        self._pending_zoom_view = None
 
     def _on_page_count_changed(self, doc: PDFDocument, count: int):
         if self._current_doc() is not doc:
@@ -1998,11 +2002,8 @@ class MainWindow(QMainWindow):
         self._update_tab_title(doc)
         if self._current_doc() is not doc:
             return
-        # 只更新目前可見頁的縮圖（最常見情境：加標注、改文字）
-        view = self._current_view()
-        if view:
-            page = view.current_page()
-            self._thumbnail_panel.update_page_thumbnail(page)
+        # A rotation or batch edit may have changed noncurrent thumbnails.
+        self._thumbnail_panel.invalidate_cache(doc)
         self._update_title()
         self._undo_action.setEnabled(doc.can_undo())
         self._redo_action.setEnabled(doc.can_redo())

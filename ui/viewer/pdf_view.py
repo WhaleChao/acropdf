@@ -1,4 +1,6 @@
 # ~/Desktop/acropdf/ui/viewer/pdf_view.py
+from bisect import bisect_right
+
 import fitz
 from PyQt6.QtWidgets import (QScrollArea, QWidget, QVBoxLayout,
                               QHBoxLayout, QGridLayout, QSizePolicy, QFrame)
@@ -7,7 +9,7 @@ from PyQt6.QtGui import QWheelEvent, QPalette, QColor, QImage, QPixmap
 
 from app.constants import LayoutMode, DEFAULT_ZOOM, ZOOM_LEVELS
 from core.document import PDFDocument
-from rendering.renderer import PageRenderer
+from rendering.renderer import PageRenderer, RenderSignals
 from rendering.cache import PixmapCache
 from ui.viewer.page_widget import PageWidget
 
@@ -29,8 +31,8 @@ class PDFView(QScrollArea):
         self._row_containers: list[QWidget] = []   # 雙頁模式的行容器
         self._cache = PixmapCache()
         self._active_tool = None
-        self._pending_signals: list = []  # 防止 RenderSignals 被 GC
-        self._rendering_keys: set[tuple[int, float, int]] = set()
+        self._pending_signals: dict[int, RenderSignals] = {}
+        self._active_pages: set[int] = set()
         self._render_gen = 0              # 渲染世代：丟棄過時結果
         QThreadPool.globalInstance().setMaxThreadCount(3)
 
@@ -84,8 +86,10 @@ class PDFView(QScrollArea):
             except (TypeError, RuntimeError):
                 pass
         self._doc = doc
+        self._current_page = 0
         self._cache.invalidate()
         self._rebuild_pages()
+        self._restore_scroll(0, -self._container_layout.contentsMargins().top())
         self.document_loaded.emit()
         doc.document_modified.connect(self._on_document_modified)
         doc.document_saved.connect(self._on_document_saved)
@@ -94,7 +98,7 @@ class PDFView(QScrollArea):
         self._rebuilding_pages = True
         # 遞增世代，使進行中的背景渲染結果自動失效
         self._render_gen += 1
-        self._rendering_keys.clear()
+        self._cancel_renders()
 
         # Remove layout items immediately. Deferred widgets must not affect new geometry.
         while self._container_layout.count():
@@ -200,81 +204,98 @@ class PDFView(QScrollArea):
         self._page_widgets.append(pw)
         return pw
 
+    def _row_at(self, y: int) -> range:
+        """Find the nearest row without walking every page on each scroll."""
+        rows = self._row_containers or self._page_widgets
+        index = max(0, bisect_right(rows, y, key=QWidget.y) - 1)
+        if index + 1 < len(rows) and 2 * y >= rows[index].geometry().bottom() + rows[index + 1].y():
+            index += 1
+        if self._row_containers and index:
+            return range(2 * index - 1, min(2 * index + 1, len(self._page_widgets)))
+        return range(index, index + 1)
+
+    def _cancel_renders(self):
+        for signal in self._pending_signals.values():
+            signal.cancelled = True
+        self._pending_signals.clear()
+        self._active_pages.clear()
+
     def _render_visible_pages(self):
-        if not self._doc or not self._doc.fitz_doc:
+        if not self._doc or not self._doc.fitz_doc or not self._page_widgets:
             return
         gen = self._render_gen
         fitz_doc = self._doc.fitz_doc
-        pc = fitz_doc.page_count
-        top = self.verticalScrollBar().value()
-        bottom = top + self.viewport().height()
-        for pw in self._page_widgets:
-            i = pw.page_num
-            if i >= pc:
+        if self._layout_mode == LayoutMode.SINGLE:
+            wanted = {self._current_page}
+        else:
+            top = self.verticalScrollBar().value()
+            bottom = top + self.viewport().height()
+            wanted = set(range(self._row_at(top).start, self._row_at(bottom).stop))
+            wanted.update(range(max(0, self._current_page - 3),
+                                min(len(self._page_widgets), self._current_page + 4)))
+        for i in self._active_pages - wanted:
+            signal = self._pending_signals.pop(i, None)
+            if signal:
+                signal.cancelled = True
+            self._page_widgets[i].clear_pixmap()
+        self._active_pages = wanted
+        count = fitz_doc.page_count
+        for i in sorted(wanted, key=lambda n: abs(n - self._current_page)):
+            if i >= count:
                 continue
-            # At low zoom the viewport can contain many more than seven pages.
-            row = pw.parentWidget() if self._layout_mode == LayoutMode.DOUBLE else pw
-            visible = row.y() < bottom and row.y() + row.height() > top
-            if visible or abs(i - self._current_page) <= 3:
-                if pw._pixmap is not None:
-                    continue  # More pages may be visible than fit in the LRU cache.
-                cached = self._cache.get(i, self._zoom, 0)
-                if cached:
-                    pw.set_pixmap(cached, self._zoom)
-                elif self._doc.path and not self._doc.is_modified and not self._doc.is_encrypted:
-                    key = (i, round(self._zoom, 3), gen)
-                    if key in self._rendering_keys:
-                        continue
-                    self._rendering_keys.add(key)
-                    # 有檔案路徑且未修改：非同步渲染（背景執行緒）
-                    sig = PageRenderer.make_signals()
-                    sig.done.connect(
-                        lambda pn, z, pm, g=gen: self._on_render_done(pn, z, pm, g)
-                    )
-                    sig.done.connect(lambda _pn, _z, _pm, s=sig, k=key: self._release_render_signal(s, k))
-                    sig.error.connect(lambda _pn, _msg, s=sig, k=key: self._release_render_signal(s, k))
-                    sig.error.connect(lambda pn, msg, g=gen: self._on_render_error(pn, msg, g))
-                    self._pending_signals.append(sig)
-                    PageRenderer.start_worker(self._doc.path, i, self._zoom, sig)
-                else:
-                    # 無檔案路徑或有未儲存修改：同步渲染
-                    try:
-                        pm = PageRenderer.render_page_sync(fitz_doc[i], self._zoom)
-                        self._on_render_done(i, self._zoom, pm, gen)
-                    except Exception as exc:
-                        self._on_render_error(i, str(exc), gen)
-            elif abs(i - self._current_page) > 5:
-                pw.clear_pixmap()
+            pw = self._page_widgets[0 if self._layout_mode == LayoutMode.SINGLE else i]
+            if pw._pixmap is not None:
+                continue  # More pages may be visible than fit in the LRU cache.
+            cached = self._cache.get(i, self._zoom, 0)
+            if cached:
+                pw.set_pixmap(cached, self._zoom)
+            elif self._doc.path and not self._doc.is_modified and not self._doc.is_encrypted:
+                if i in self._pending_signals:
+                    continue
+                sig = PageRenderer.make_signals()
+                self._pending_signals[i] = sig
+                sig.done.connect(lambda pn, z, pm, g=gen, job=sig:
+                                 self._on_render_done(pn, z, pm, g) if not job.cancelled else None)
+                sig.error.connect(lambda pn, msg, g=gen, job=sig:
+                                  self._on_render_error(pn, msg, g) if not job.cancelled else None)
+                PageRenderer.start_worker(self._doc.path, i, self._zoom, sig)
+            else:
+                # 無檔案路徑或有未儲存修改：同步渲染
+                try:
+                    pm = PageRenderer.render_page_sync(fitz_doc[i], self._zoom)
+                    self._on_render_done(i, self._zoom, pm, gen)
+                except Exception as exc:
+                    self._on_render_error(i, str(exc), gen)
 
     def _on_render_error(self, page_num, message, gen):
         if gen != self._render_gen:
             return
-        for widget in self._page_widgets:
+        self._pending_signals.pop(page_num, None)
+        widget = self._page_widget(page_num)
+        if widget is not None:
+            widget.set_render_error(message)
+
+    def _page_widget(self, page_num: int):
+        index = 0 if self._layout_mode == LayoutMode.SINGLE else page_num
+        if 0 <= index < len(self._page_widgets):
+            widget = self._page_widgets[index]
             if widget.page_num == page_num:
-                widget.set_render_error(message)
-                break
+                return widget
+        return None
 
     def _on_render_done(self, page_num: int, zoom: float, pm, gen: int = -1):
-        self._rendering_keys.discard((page_num, round(zoom, 3), gen))
         if gen >= 0 and gen != self._render_gen:
             return   # 過時的渲染結果，丟棄
         if self._doc is None:
             return
+        self._pending_signals.pop(page_num, None)
         if isinstance(pm, QImage):
             pm = QPixmap.fromImage(pm)
         self._cache.put(page_num, zoom, 0, pm)
         if abs(zoom - self._zoom) < 0.001:
-            for pw in self._page_widgets:
-                if pw.page_num == page_num:
-                    pw.set_pixmap(pm, zoom)
-                    break
-
-    def _release_render_signal(self, signal, key: tuple[int, float, int]):
-        self._rendering_keys.discard(key)
-        try:
-            self._pending_signals.remove(signal)
-        except ValueError:
-            pass
+            widget = self._page_widget(page_num)
+            if widget is not None:
+                widget.set_pixmap(pm, zoom)
 
     def _on_scroll(self, value: int):
         if self._restoring_page or getattr(self, '_rebuilding_pages', False):
@@ -285,27 +306,10 @@ class PDFView(QScrollArea):
             self._sync_rulers()
             return
 
-        # 找出目前在視埠中央（或最近）的頁面
-        viewport_center = value + self.viewport().height() // 2
-        best = self._current_page
-        best_dist = float('inf')
-        pages = self._page_widgets
-        if self._layout_mode == LayoutMode.DOUBLE:
-            # Both pages share a row. Preserve the selected side while that row
-            # remains centered, rather than always selecting its left page.
-            pages = sorted(pages, key=lambda page: page.page_num != self._current_page)
-        for pw in pages:
-            i = pw.page_num
-            pw_top = pw.mapTo(self._container, pw.rect().topLeft()).y()
-            pw_bot = pw_top + pw.height()
-            if pw_top <= viewport_center <= pw_bot:
-                best = i
-                break
-            mid = (pw_top + pw_bot) // 2
-            dist = abs(mid - viewport_center)
-            if dist < best_dist:
-                best_dist = dist
-                best = i
+        if not self._page_widgets:
+            return
+        row = self._row_at(value + self.viewport().height() // 2)
+        best = self._current_page if self._current_page in row else row.start
         if best != self._current_page:
             self._current_page = best
             self.page_changed.emit(best)
@@ -327,11 +331,7 @@ class PDFView(QScrollArea):
     def _on_document_modified(self):
         if not self._doc or self._doc.fitz_doc is None:
             return
-        saved_page = self._current_page
-        # Rotation, crop, reorder and edits can affect any page, even with an unchanged count.
-        self._cache.invalidate()
-        self._rebuild_pages()
-        self._restore_scroll(min(saved_page, max(self._doc.page_count - 1, 0)))
+        self.refresh()
 
     def _on_document_saved(self):
         self.refresh()
@@ -347,29 +347,33 @@ class PDFView(QScrollArea):
                     pass
         self._doc = None
         self._active_tool = None
-        self._rendering_keys.clear()
+        self._cancel_renders()
         self._cache.invalidate()
 
-    def _restore_scroll(self, page_num: int):
-        """恢復捲動到指定頁面。"""
-        for pw in self._page_widgets:
-            if pw.page_num == page_num:
-                # An explicit destination wins over the page at the viewport center.
-                self._restoring_page = True
-                try:
-                    self.verticalScrollBar().setValue(pw.mapTo(self._container, QPoint()).y())
-                finally:
-                    self._restoring_page = False
-                self._sync_rulers()
-                return
+    def _row_top(self, page: PageWidget) -> int:
+        return page.parentWidget().y() if self._row_containers else page.y()
+
+    def _restore_scroll(self, page_num: int, offset: int = 0):
+        page = self._page_widget(page_num)
+        if page is None:
+            return
+        self._restoring_page = True
+        try:
+            self.verticalScrollBar().setValue(self._row_top(page) + offset)
+        finally:
+            self._restoring_page = False
+        self._sync_rulers()
 
     def refresh(self):
-        """強制重新渲染所有可見頁面（供外部呼叫）。"""
-        saved_page = self._current_page
-        self._rendering_keys.clear()
+        """Keep the point being read when edits leave the page geometry intact."""
+        old = self._page_widget(self._current_page)
+        offset = self.verticalScrollBar().value() - self._row_top(old) if old else 0
         self._cache.invalidate()
         self._rebuild_pages()
-        self._restore_scroll(saved_page)
+        new = self._page_widget(self._current_page)
+        if not old or not new or old.page_num != new.page_num or old.size() != new.size():
+            offset = 0
+        self._restore_scroll(self._current_page, offset)
 
     def set_bg_color(self, hex_color: str):
         """主題切換時更新 viewport 與容器背景色。"""
@@ -415,33 +419,32 @@ class PDFView(QScrollArea):
         self.set_zoom(0.1)
 
     def fit_page(self):
-        if not self._doc or not self._doc.fitz_doc:
-            return
-        if self._current_page >= self._doc.page_count:
-            return
-        page = self._doc.fitz_doc[self._current_page]
-        pw, ph = page.rect.width, page.rect.height
-        if pw <= 0 or ph <= 0:
-            return
-        vw = max(self.viewport().width() - 32, 1)
-        vh = max(self.viewport().height() - 32, 1)
-        self.set_zoom(min(vw / pw, vh / ph))
+        self._fit(width_only=False)
 
     def fit_width(self):
-        if not self._doc or not self._doc.fitz_doc:
+        self._fit(width_only=True)
+
+    def _fit(self, width_only: bool):
+        if not self._doc or self._current_page >= self._doc.page_count:
             return
-        if self._current_page >= self._doc.page_count:
+        first = last = self._current_page
+        if self._layout_mode == LayoutMode.DOUBLE and first:
+            if first % 2 == 0:
+                first -= 1
+            last = min(first + 1, self._doc.page_count - 1)
+        rects = [self._doc.fitz_doc[i].rect for i in range(first, last + 1)]
+        width = sum(rect.width for rect in rects)
+        height = max(rect.height for rect in rects)
+        if width <= 0 or height <= 0:
             return
-        page = self._doc.fitz_doc[self._current_page]
-        pw = page.rect.width
-        if pw <= 0:
-            return
-        vw = max(self.viewport().width() - 32, 1)
-        # 雙頁模式需要兩倍寬度
-        if self._layout_mode == LayoutMode.DOUBLE:
-            self.set_zoom(vw / (pw * 2 + 12))
-        else:
-            self.set_zoom(vw / pw)
+        # The gutter is fixed in screen pixels, independent of PDF zoom.
+        available = max(self.viewport().width() - 32 - 12 * (last - first), 1)
+        zoom = available / width
+        if not width_only:
+            zoom = min(zoom, max(self.viewport().height() - 32, 1) / height)
+        self.set_zoom(zoom)
+        bar = self.horizontalScrollBar()
+        bar.setValue(bar.maximum() // 2)
 
     def go_to_page(self, page_num: int):
         if not self._doc or not self._doc.fitz_doc:
@@ -590,12 +593,17 @@ class PDFView(QScrollArea):
                 self.zoom_out()
             event.accept()
         elif self._layout_mode == LayoutMode.SINGLE:
-            # 單頁模式：滾輪翻頁
+            bar = self.verticalScrollBar()
             delta = event.angleDelta().y()
-            if delta < -30:
+            if delta < -30 and bar.value() == bar.maximum():
                 self._navigate_single(1)
-            elif delta > 30:
-                self._navigate_single(-1)
+            elif delta > 30 and bar.value() <= self._container_layout.contentsMargins().top():
+                if self._current_page > 0:
+                    self._navigate_single(-1)
+                    bar.setValue(bar.maximum())
+            else:
+                super().wheelEvent(event)
+                return
             event.accept()
         else:
             super().wheelEvent(event)
