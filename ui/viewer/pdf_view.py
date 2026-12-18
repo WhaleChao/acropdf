@@ -308,8 +308,16 @@ class PDFView(QScrollArea):
 
         if not self._page_widgets:
             return
-        row = self._row_at(value + self.viewport().height() // 2)
-        best = self._current_page if self._current_page in row else row.start
+        # At low zoom several pages fit. Scrollbar clamping after a resize
+        # must not replace the first or last page with a middle one.
+        if value == 0:
+            best = 0
+        elif value == self.verticalScrollBar().maximum():
+            last_row = self._row_at(value + self.viewport().height())
+            best = self._current_page if self._current_page in last_row else last_row.stop - 1
+        else:
+            row = self._row_at(value + self.viewport().height() // 2)
+            best = self._current_page if self._current_page in row else row.start
         if best != self._current_page:
             self._current_page = best
             self.page_changed.emit(best)

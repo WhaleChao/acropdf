@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "AcroPDF"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 APP_PUBLISHER = "WhaleChao"
 
 # 無視窗操作模式（MAGI 子程序呼叫）：必須最先分派，全程不載入 PyQt6。

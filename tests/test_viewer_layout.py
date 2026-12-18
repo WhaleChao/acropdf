@@ -173,3 +173,25 @@ def test_refresh_and_edit_preserve_reading_position(view, qapp):
     viewer.refresh()
     qapp.processEvents()
     assert viewer.verticalScrollBar().value() == 530
+
+
+@pytest.mark.parametrize("mode", [LayoutMode.CONTINUOUS, LayoutMode.DOUBLE])
+def test_scroll_extremes_select_first_and_last_at_low_zoom(view, qapp, mode):
+    viewer, doc = view
+    for _ in range(39):
+        doc.fitz_doc.new_page()
+    viewer.set_layout_mode(mode)
+    viewer.load_document(doc)
+    viewer.set_zoom(.1)
+    qapp.processEvents()
+    bar = viewer.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    assert viewer.current_page() == 39
+    bar.setValue(0)
+    assert viewer.current_page() == 0
+    viewer.set_zoom(1.9)
+    qapp.processEvents()
+    viewer.set_zoom(.1)
+    viewer.go_to_page(39)
+    qapp.processEvents()
+    assert viewer.current_page() == 39
