@@ -1050,7 +1050,7 @@ class MainWindow(QMainWindow):
         paths = []
         for url in event.mimeData().urls():
             p = url.toLocalFile()
-            if p and os.path.isfile(p) and p.lower().endswith(_EXTS):
+            if p and p.lower().endswith(_EXTS):
                 paths.append(p)
         if not paths:
             return
@@ -1088,58 +1088,52 @@ class MainWindow(QMainWindow):
                 pass
 
     # ── 文件管理 ─────────────────────────────────────────────────
-    def open_file(self, path: str):
+    def open_file(self, path: str) -> bool:
         abs_path = os.path.abspath(path)
         for i, d in enumerate(self._docs):
             if d.source_path and os.path.abspath(d.source_path) == abs_path:
                 self._doc_tabs.setCurrentIndex(i)
-                return
-        doc = self._open_document_with_password(path)
+                return True
+        if sys.platform == "darwin" and abs_path.startswith("/Volumes/") and abs_path.lower().endswith(".pdf"):
+            from ui.open_pdf import read_mounted_pdf
+            local = read_mounted_pdf(self, abs_path)
+            if local is None:
+                return False
+            # macOS keeps the open file descriptor valid after unlinking the name.
+            with local:
+                doc = self._open_document_with_password(abs_path, snapshot_path=local.name)
+        else:
+            doc = self._open_document_with_password(abs_path)
         if doc is None:
-            return
+            return False
         self._add_doc_tab(doc)
         self._config.add_recent_file(abs_path)
         self._update_recent_menu()
+        return True
 
-    def _open_document_with_password(self, path: str) -> PDFDocument | None:
-        doc = PDFDocument(self)
-        if doc.open(path):
-            return doc
-
-        if self._path_needs_password(path):
-            name = os.path.basename(path)
-            while True:
-                password, ok = QInputDialog.getText(
-                    self, "需要密碼",
-                    f"「{name}」已受密碼保護，請輸入密碼：",
-                    QLineEdit.EchoMode.Password,
-                )
-                if not ok:
-                    return None
-                doc = PDFDocument(self)
-                if doc.open(path, password):
-                    return doc
+    def _open_document_with_password(self, path: str, *, snapshot_path=None) -> PDFDocument | None:
+        password = ""
+        while True:
+            doc = PDFDocument(self)
+            if doc.open(path, password, snapshot_path=snapshot_path):
+                return doc
+            doc.deleteLater()
+            if not doc.needs_password:
+                QMessageBox.warning(self, "錯誤", f"無法開啟：{path}")
+                return None
+            if password:
                 retry = QMessageBox.question(
-                    self, "密碼錯誤",
-                    "密碼不正確。要重新輸入嗎？",
+                    self, "密碼錯誤", "密碼不正確。要重新輸入嗎？",
                     QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Cancel,
                 )
                 if retry != QMessageBox.StandardButton.Retry:
                     return None
-
-        QMessageBox.warning(self, "錯誤", f"無法開啟：{path}")
-        return None
-
-    @staticmethod
-    def _path_needs_password(path: str) -> bool:
-        try:
-            doc = fitz.open(path)
-            try:
-                return bool(doc.needs_pass)
-            finally:
-                doc.close()
-        except Exception:
-            return False
+            password, ok = QInputDialog.getText(
+                self, "需要密碼", f"「{os.path.basename(path)}」已受密碼保護，請輸入密碼：",
+                QLineEdit.EchoMode.Password,
+            )
+            if not ok:
+                return None
 
     def open_file_dialog(self):
         paths, _ = QFileDialog.getOpenFileNames(

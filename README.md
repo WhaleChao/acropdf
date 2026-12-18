@@ -4,13 +4,16 @@ AcroPDF 是單機版 PDF 編輯工具，目標是提供接近商用 PDF 編輯�
 
 ## 目前版本
 
-- [v1.2.2 預發布版](https://github.com/WhaleChao/acropdf/releases/tag/v1.2.2) 支援 Apple Silicon Mac 與 Windows x64。
-- 本機測試在 macOS arm64、Python 3.14 上通過 348 項，略過 1 項 Windows 專用測試。
-- macOS 安裝檔為 `AcroPDF-1.2.2.dmg`。
+- [v1.2.3 預發布版](https://github.com/WhaleChao/acropdf/releases/tag/v1.2.3) 支援 Apple Silicon Mac 與 Windows x64。
+- 本機測試在 macOS arm64、Python 3.14 上通過 352 項，略過 1 項 Windows 專用測試。
+- macOS 安裝檔為 `AcroPDF-1.2.3.dmg`。
 - Windows 提供 `AcroPDF_Setup.exe` 安裝版與 `AcroPDF_win.zip` 免安裝版。
 - Release 產物會附 `.sha256` checksum。
 
-## 1.2.2 閱讀改善
+## 1.2.3 閱讀改善
+
+- 從 Finder 開檔時先啟動視窗。位於 macOS `/Volumes/` 的 PDF 會分段讀取，期間顯示進度並可取消。
+- 開啟這些 PDF 需要約等同檔案大小的本機暫存空間。程式以使用者專用權限建立暫存檔，開啟後移除暫存檔名，關閉文件後釋放空間。儲存位置仍是原路徑。
 
 - 長篇 PDF 放大時維持完整頁高，快速跳頁時優先載入目前的頁面。縮小後捲至頂端或底端時，頁碼會顯示首頁或末頁。
 - 單頁放大後可以捲到頁尾再翻頁，雙頁檢視會按左右頁的實際尺寸縮放。
@@ -72,7 +75,7 @@ AcroPDF 1.0.18 提供本機、版本化的 OpenDesk 整合協定。OpenDesk TW �
 ## 在另一台 Mac 安裝
 
 1. 前往 [GitHub Releases](https://github.com/WhaleChao/acropdf/releases)。
-2. 下載 `AcroPDF-1.2.2.dmg` 與同名的 `.sha256`，核對 SHA-256 後再安裝。
+2. 下載 `AcroPDF-1.2.3.dmg` 與同名的 `.sha256`，核對 SHA-256 後再安裝。
 3. 打開 DMG，將 `AcroPDF.app` 放進「應用程式」。
 4. 如果 macOS 顯示「無法驗證開發者」，請雙擊 DMG 內的 `解除 macOS 安全限制.command`，或執行本 repo 的 `scripts/unblock_acropdf_macos.command`。
 

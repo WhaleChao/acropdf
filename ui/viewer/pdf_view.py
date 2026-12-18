@@ -231,8 +231,9 @@ class PDFView(QScrollArea):
             top = self.verticalScrollBar().value()
             bottom = top + self.viewport().height()
             wanted = set(range(self._row_at(top).start, self._row_at(bottom).stop))
-            wanted.update(range(max(0, self._current_page - 3),
-                                min(len(self._page_widgets), self._current_page + 4)))
+            if self._doc.render_path:
+                wanted.update(range(max(0, self._current_page - 3),
+                                    min(len(self._page_widgets), self._current_page + 4)))
         for i in self._active_pages - wanted:
             signal = self._pending_signals.pop(i, None)
             if signal:
@@ -249,7 +250,7 @@ class PDFView(QScrollArea):
             cached = self._cache.get(i, self._zoom, 0)
             if cached:
                 pw.set_pixmap(cached, self._zoom)
-            elif self._doc.path and not self._doc.is_modified and not self._doc.is_encrypted:
+            elif self._doc.render_path and not self._doc.is_modified and not self._doc.is_encrypted:
                 if i in self._pending_signals:
                     continue
                 sig = PageRenderer.make_signals()
@@ -258,7 +259,7 @@ class PDFView(QScrollArea):
                                  self._on_render_done(pn, z, pm, g) if not job.cancelled else None)
                 sig.error.connect(lambda pn, msg, g=gen, job=sig:
                                   self._on_render_error(pn, msg, g) if not job.cancelled else None)
-                PageRenderer.start_worker(self._doc.path, i, self._zoom, sig)
+                PageRenderer.start_worker(self._doc.render_path, i, self._zoom, sig)
             else:
                 # 無檔案路徑或有未儲存修改：同步渲染
                 try:

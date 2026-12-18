@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 APP_NAME = "AcroPDF"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 APP_PUBLISHER = "WhaleChao"
 
 # 無視窗操作模式（MAGI 子程序呼叫）：必須最先分派，全程不載入 PyQt6。
@@ -78,23 +78,29 @@ class _AcroPDFApp(QApplication):
     def __init__(self, argv):
         super().__init__(argv)
         self._main_window = None
+        self._opening = False
         self._pending_files: list[str] = []  # 視窗尚未建立時暫存
 
     def set_main_window(self, w):
         self._main_window = w
-        # 處理在視窗建立前就收到的開檔事件
-        for path in self._pending_files:
-            self._open_file_safe(path)
-        self._pending_files.clear()
+
+    def _drain_files(self):
+        if self._opening or self._main_window is None:
+            return
+        self._opening = True
+        try:
+            while self._pending_files:
+                self._open_file_safe(self._pending_files.pop(0))
+        finally:
+            self._opening = False
 
     def event(self, event: QEvent) -> bool:
         if isinstance(event, QFileOpenEvent):
             path = event.file()
-            if path and os.path.isfile(path):
-                if self._main_window:
-                    self._open_file_safe(path)
-                else:
-                    self._pending_files.append(path)
+            if path and path not in self._pending_files:
+                self._pending_files.append(path)
+                # Return control to Finder before any filesystem I/O.
+                QTimer.singleShot(0, self._drain_files)
             return True
         return super().event(event)
 
@@ -148,7 +154,8 @@ def main():
     _orig_open = window.open_file
     def _patched_open(path, *a, **kw):
         result = _orig_open(path, *a, **kw)
-        _write_state(os.path.abspath(path))
+        if result:
+            _write_state(os.path.abspath(path))
         return result
     window.open_file = _patched_open  # type: ignore[method-assign]
 
@@ -157,17 +164,19 @@ def main():
 
     # 讓 app 知道視窗已就緒，處理待開檔案
     app.set_main_window(window)
-    QTimer.singleShot(0, window.offer_recovery)
 
-    # 若從命令列帶入 PDF 路徑（支援多檔）
-    for arg in sys.argv[1:]:
-        if os.path.isfile(arg):
-            app._open_file_safe(arg)
+    def startup():
+        window.offer_recovery()
+        for arg in sys.argv[1:]:
+            if not arg.startswith("-") and arg not in app._pending_files:
+                app._pending_files.append(arg)
+        app._drain_files()
+        integration_tool = os.environ.pop("ACROPDF_OPENDESK_TOOL", "")
+        if integration_tool:
+            window.open_integration_tool(integration_tool)
 
-    integration_tool = os.environ.pop("ACROPDF_OPENDESK_TOOL", "")
-    if integration_tool:
-        QTimer.singleShot(0, lambda: window.open_integration_tool(integration_tool))
-
+    # Launch Services must receive a responsive application before opening PDFs.
+    QTimer.singleShot(0, startup)
     code = app.exec()
     write_runtime_event("app_exit", code=code, version=APP_VERSION)
     _write_state(None)   # 正常退出時清空狀態

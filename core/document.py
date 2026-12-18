@@ -20,6 +20,7 @@ class PDFDocument(QObject):
         super().__init__(parent)
         self._fitz_doc: fitz.Document | None = None
         self._path: str | None = None
+        self._local_snapshot = False
         self._source_path: str | None = None
         self._modified = False
         self._page_manager = None
@@ -39,20 +40,27 @@ class PDFDocument(QObject):
         self.last_error = ""
         self._was_encrypted = False
         self._password = ""
+        self.needs_password = False
 
     # ── 開啟 / 關閉 ──────────────────────────────────────────────
-    def open(self, path: str, password: str = "") -> bool:
+    def open(self, path: str, password: str = "", *, snapshot_path: str | None = None) -> bool:
+        self.needs_password = False
         normalized = os.path.abspath(path)
         self.last_error = ""
         try:
-            if os.name == "nt" and normalized.lower().endswith(".pdf"):
+            if snapshot_path:
+                doc = fitz.open(snapshot_path, filetype="pdf")
+            elif os.name == "nt" and normalized.lower().endswith(".pdf"):
                 # Windows keeps a file-backed MuPDF source locked against
                 # atomic replacement. Own the bytes so saves can replace it.
                 with open(normalized, "rb") as source:
                     doc = fitz.open(stream=source.read(), filetype="pdf")
             else:
                 doc = fitz.open(normalized)
-        except Exception:
+        except Exception as exc:
+            if snapshot_path:
+                self.last_error = str(exc)
+                return False
             try:
                 from core.file_converter import FileConverter
                 doc = FileConverter.convert(normalized)
@@ -65,6 +73,7 @@ class PDFDocument(QObject):
         if doc.needs_pass:
             if not doc.authenticate(password):
                 doc.close()
+                self.needs_password = True
                 self.password_required.emit()
                 return False
         if self._fitz_doc:
@@ -75,6 +84,7 @@ class PDFDocument(QObject):
             doc.close()
             doc = converted
         self._fitz_doc = doc
+        self._local_snapshot = snapshot_path is not None
         self._path = normalized if normalized.lower().endswith(".pdf") else None
         self._source_path = normalized
         self._modified = self._path is None
@@ -90,6 +100,7 @@ class PDFDocument(QObject):
         self._fitz_doc = fitz.open()
         self._fitz_doc.new_page(width=595, height=842)
         self._path = None
+        self._local_snapshot = False
         self._source_path = None
         self._modified = True
         self._was_encrypted = False
@@ -102,6 +113,7 @@ class PDFDocument(QObject):
             self._fitz_doc.close()
             self._fitz_doc = None
         self._path = None
+        self._local_snapshot = False
         self._source_path = None
         self._modified = False
         self._undo_stack.clear()
@@ -126,7 +138,7 @@ class PDFDocument(QObject):
             if any(widget.field_type == fitz.PDF_WIDGET_TYPE_SIGNATURE and widget.is_signed
                    for page in self._fitz_doc for widget in (page.widgets() or ())):
                 raise ValueError("此文件含數位簽章。為避免失效，請保留原檔；修改與重新簽署需另行處理。")
-            if incremental and same_target and self._fitz_doc.can_save_incrementally():
+            if incremental and same_target and not self._local_snapshot and self._fitz_doc.can_save_incrementally():
                 self._fitz_doc.save(out, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
             else:
                 self._atomic_save(out)
@@ -141,6 +153,11 @@ class PDFDocument(QObject):
             return False
 
     # ── 屬性 ─────────────────────────────────────────────────────
+    @property
+    def render_path(self) -> str | None:
+        # Never reopen a network PDF for each rendered page.
+        return None if self._local_snapshot else self._path
+
     @property
     def fitz_doc(self) -> fitz.Document | None:
         return self._fitz_doc
