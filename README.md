@@ -6,7 +6,7 @@ AcroPDF 是單機版 PDF 編輯工具，目標是提供接近商用 PDF 編輯�
 
 - 原始碼版本：`1.2.0`（內部測試候選版）
 - 最新已發布 macOS 修復版：[v1.1.8](https://github.com/WhaleChao/acropdf/releases/tag/v1.1.8)。
-- 已驗證測試：`331 passed, 1 skipped`（macOS arm64 / Python 3.14）
+- 已驗證測試：`339 passed, 1 skipped`（macOS arm64 / Python 3.14）
 - macOS 產物：`AcroPDF.dmg`
 - Windows 產物：`AcroPDF_Setup.exe`、`AcroPDF_win.zip`（由 GitHub Actions 的 Windows runner 建置）
 - Release 產物會附 `.sha256` checksum。

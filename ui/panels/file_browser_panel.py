@@ -105,12 +105,19 @@ class FileBrowserPanel(QWidget):
 
     file_open_requested = pyqtSignal(str)  # 傳出要開啟的完整路徑
 
-    def __init__(self, config=None, parent=None):
+    def __init__(self, config=None, parent=None, *, defer_root=False):
         super().__init__(parent)
         self._config = config
-        self._root   = self._load_root()
+        self._root = ""
         self._setup_ui()
-        self._set_root(self._root)
+        if not defer_root:
+            self._set_root(self._load_root())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # A saved network folder can block startup even when the panel is hidden.
+        if not self._root:
+            self._set_root(self._load_root())
 
     # ── 根目錄持久化 ──────────────────────────────────────────────
 

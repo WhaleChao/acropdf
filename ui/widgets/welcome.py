@@ -110,7 +110,8 @@ class WelcomePanel(QScrollArea):
         while self._recent_grid.count():
             item = self._recent_grid.takeAt(0)
             if item.widget(): item.widget().deleteLater()
-        recent = [p for p in self._main._config.recent_files if os.path.isfile(p)][:6]
+        # As in the recent files menu, only access network paths when opened.
+        recent = self._main._config.recent_files[:6]
         self._clear.setVisible(bool(recent))
         if not recent:
             label = QLabel("準備好下一份文件了。開啟檔案後，會在這裡留下捷徑。")

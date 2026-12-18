@@ -24,6 +24,7 @@ class PDFView(QScrollArea):
         self._zoom = DEFAULT_ZOOM
         self._layout_mode = LayoutMode.CONTINUOUS
         self._current_page = 0
+        self._restoring_page = False
         self._page_widgets: list[PageWidget] = []
         self._row_containers: list[QWidget] = []   # 雙頁模式的行容器
         self._cache = PixmapCache()
@@ -62,7 +63,7 @@ class PDFView(QScrollArea):
         _pal2.setColor(QPalette.ColorRole.Window, _bg)
         self._container.setPalette(_pal2)
         self._container_layout = QVBoxLayout(self._container)
-        self._container_layout.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        # Align individual pages instead: Qt caps an aligned layout at 524287 px.
         self._container_layout.setSpacing(8)
         self._container_layout.setContentsMargins(16, 16, 16, 16)
         self.setWidget(self._container)
@@ -137,7 +138,7 @@ class PDFView(QScrollArea):
         """連續捲動模式：所有頁面垂直排列。"""
         for i in range(self._doc.page_count):
             pw = self._make_page_widget(i)
-            self._container_layout.addWidget(pw)
+            self._container_layout.addWidget(pw, alignment=Qt.AlignmentFlag.AlignHCenter)
 
     def _build_single(self):
         """單頁模式：只顯示目前頁面。"""
@@ -193,8 +194,8 @@ class PDFView(QScrollArea):
         pw.render_retry.connect(self._render_visible_pages)
         page = self._doc.fitz_doc[page_num]
         pw.setFixedSize(
-            int(page.rect.width * self._zoom),
-            int(page.rect.height * self._zoom),
+            max(1, int(page.rect.width * self._zoom)),
+            max(1, int(page.rect.height * self._zoom)),
         )
         self._page_widgets.append(pw)
         return pw
@@ -205,12 +206,18 @@ class PDFView(QScrollArea):
         gen = self._render_gen
         fitz_doc = self._doc.fitz_doc
         pc = fitz_doc.page_count
+        top = self.verticalScrollBar().value()
+        bottom = top + self.viewport().height()
         for pw in self._page_widgets:
             i = pw.page_num
             if i >= pc:
                 continue
-            # 檢查是否在可見區域附近（±3頁）
-            if abs(i - self._current_page) <= 3:
+            # At low zoom the viewport can contain many more than seven pages.
+            row = pw.parentWidget() if self._layout_mode == LayoutMode.DOUBLE else pw
+            visible = row.y() < bottom and row.y() + row.height() > top
+            if visible or abs(i - self._current_page) <= 3:
+                if pw._pixmap is not None:
+                    continue  # More pages may be visible than fit in the LRU cache.
                 cached = self._cache.get(i, self._zoom, 0)
                 if cached:
                     pw.set_pixmap(cached, self._zoom)
@@ -261,7 +268,6 @@ class PDFView(QScrollArea):
                 if pw.page_num == page_num:
                     pw.set_pixmap(pm, zoom)
                     break
-            self._container.adjustSize()
 
     def _release_render_signal(self, signal, key: tuple[int, float, int]):
         self._rendering_keys.discard(key)
@@ -271,7 +277,7 @@ class PDFView(QScrollArea):
             pass
 
     def _on_scroll(self, value: int):
-        if getattr(self, '_rebuilding_pages', False):
+        if self._restoring_page or getattr(self, '_rebuilding_pages', False):
             return
         if self._layout_mode == LayoutMode.SINGLE:
             # 單頁模式不需要根據捲動更新頁碼
@@ -348,9 +354,13 @@ class PDFView(QScrollArea):
         """恢復捲動到指定頁面。"""
         for pw in self._page_widgets:
             if pw.page_num == page_num:
-                self.verticalScrollBar().setValue(
-                    pw.mapTo(self._container, pw.rect().topLeft()).y()
-                )
+                # An explicit destination wins over the page at the viewport center.
+                self._restoring_page = True
+                try:
+                    self.verticalScrollBar().setValue(pw.mapTo(self._container, QPoint()).y())
+                finally:
+                    self._restoring_page = False
+                self._sync_rulers()
                 return
 
     def refresh(self):
@@ -438,22 +448,11 @@ class PDFView(QScrollArea):
             return
         page_num = max(0, min(page_num, self._doc.page_count - 1))
 
+        self._current_page = page_num
         if self._layout_mode == LayoutMode.SINGLE:
-            # 單頁模式：重建只顯示該頁
-            self._current_page = page_num
             self._cache.invalidate()
             self._rebuild_pages()
-            self.page_changed.emit(page_num)
-            return
-
-        # 連續/雙頁模式：捲動到目標頁面
-        self._current_page = page_num
-        for pw in self._page_widgets:
-            if pw.page_num == page_num:
-                self.verticalScrollBar().setValue(
-                    pw.mapTo(self._container, pw.rect().topLeft()).y()
-                )
-                break
+        self._restore_scroll(page_num)
         self.page_changed.emit(page_num)
         self._render_visible_pages()
 
@@ -538,6 +537,8 @@ class PDFView(QScrollArea):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if event.size().height() > event.oldSize().height() and self._doc:
+            QTimer.singleShot(0, self._render_visible_pages)
         # 重新定位尺規
         if self._h_ruler and self._h_ruler.isVisible():
             ruler_h = self._h_ruler.height()

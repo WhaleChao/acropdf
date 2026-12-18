@@ -271,7 +271,7 @@ class MainWindow(QMainWindow):
 
         self._thumbnail_panel = ThumbnailPanel()
         self._bookmark_panel = BookmarkPanel()
-        self._file_browser_panel = FileBrowserPanel(config=self._config)
+        self._file_browser_panel = FileBrowserPanel(config=self._config, defer_root=True)
         self._file_browser_panel.file_open_requested.connect(self.open_file)
         self._tools_panel = AcrobatToolsPanel(self)
         self._side_pages = [

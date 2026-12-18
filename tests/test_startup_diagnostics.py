@@ -44,3 +44,29 @@ assert not app.windowIcon().isNull()
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, f"exit={result.returncode}\n{result.stdout}\n{result.stderr}"
+
+
+def test_startup_defers_recent_files_and_case_folder_io(qapp, tmp_path, monkeypatch):
+    from unittest.mock import Mock, call
+    from app.config import Config
+    from ui.main_window import MainWindow
+
+    root = str(tmp_path / "cases")
+    recent = str(tmp_path / "unavailable.pdf")
+    Config().set("file_browser_root", root)
+    Config().set("recent_files", [recent])
+    isdir = Mock(wraps=os.path.isdir)
+    isfile = Mock(wraps=os.path.isfile)
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    monkeypatch.setattr(os.path, "isfile", isfile)
+    window = MainWindow()
+    try:
+        window.show()
+        qapp.processEvents()
+        assert call(root) not in isdir.call_args_list
+        assert call(recent) not in isfile.call_args_list
+        assert window._welcome_panel._recent_grid.itemAt(0).widget().toolTip() == recent
+        window._set_side_page(0)
+        isdir.assert_any_call(root)
+    finally:
+        window.close()

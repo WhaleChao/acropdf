@@ -34,9 +34,6 @@ class PageWidget(QWidget):
         self.setToolTip("")
         self._pixmap = pm
         self._zoom = zoom
-        logical_w = int(pm.width() / pm.devicePixelRatio())
-        logical_h = int(pm.height() / pm.devicePixelRatio())
-        self.setFixedSize(logical_w, logical_h)
         self.update()
 
     def set_render_error(self, message: str):
@@ -65,7 +62,8 @@ class PageWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         if self._pixmap:
-            painter.drawPixmap(0, 0, self._pixmap)
+            # Raster dimensions round up independently of logical page geometry.
+            painter.drawPixmap(self.rect(), self._pixmap)
         else:
             painter.fillRect(self.rect(), self.palette().base())
             painter.setPen(self.palette().text().color())
